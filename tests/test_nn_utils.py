@@ -3,8 +3,9 @@ import torch
 import torch.nn.functional as F
 from torch.nn.utils.clip_grad import clip_grad_norm_
 
-from .adapters import run_cross_entropy, run_gradient_clipping, run_softmax
+from tests.conftest import n_heads
 
+from .adapters import run_cross_entropy, run_gradient_clipping, run_softmax, run_transformer_accounting
 
 def test_softmax_matches_pytorch():
     x = torch.tensor(
@@ -87,3 +88,21 @@ def test_gradient_clipping():
             t1_c_grad.detach().numpy(),
             atol=1e-5,
         )
+        
+def test_transformer_accounting():
+    vocab_size = 50257
+    context_length = 1024
+    num_layers = 48
+    d_model = 1600
+    num_heads = 25
+    d_ff = 4288
+    total_params, total_flops = run_transformer_accounting(
+        vocab_size=vocab_size,
+        context_length=context_length,
+        d_model=d_model,
+        num_layers=num_layers,
+        num_heads=num_heads,
+        d_ff=d_ff
+    )
+    print(f"Total parameters: {total_params}")
+    print(f"Total FLOPs per token: {total_flops}")

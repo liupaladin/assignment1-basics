@@ -250,3 +250,202 @@ class CausalMultiHeadSelfAttention(nn.Module):
         #7. Output projection
         output = self.out_proj(attn_out)
         return output
+    
+class TransformerBlock(nn.Module):
+    def __init__(self, d_model: int, num_heads: int, d_ff: int, theta: float, max_seq_len: int, eps: float = 1e-5, device: torch.device | None = None, dtype: torch.dtype | None = None):
+        """Args:
+
+            d_model: Dimensionality of the input and output token embeddings.
+            num_heads: Number of attention heads in multi-head self-attention.
+            d_ff: Hidden dimension size of the SwiGLU feed-forward network.
+            theta: Base frequency for Rotary Position Embeddings.
+            max_seq_len: Maximum sequence length supported by RoPE cache.
+            eps: Epsilon parameter for RMSNorm numerical stability.
+            device: Target device for parameters.
+            dtype: Target data type for parameters.
+        """
+        super().__init__()
+        self.ln1 = RMSNorm(d_model, eps=eps, device=device, dtype=dtype)
+        self.attn = CausalMultiHeadSelfAttention(d_model, num_heads, device=device, dtype=dtype)
+        self.rope = RotaryPositionalEmbedding(theta=theta, d_k=d_model // num_heads, max_seq_len=max_seq_len, device=device, dtype=dtype)
+        self.ln2 = RMSNorm(d_model, eps=eps, device=device, dtype=dtype)
+        self.ffn = SwiGLU(d_model, d_ff, device=device, dtype=dtype)
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x_ln1 = self.ln1(x)
+        x_ln1_output = x + self.attn(x_ln1, self.rope)
+        x_ln2 = self.ln2(x_ln1_output)
+        x_ln2 = x_ln1_output + self.ffn(x_ln2)
+        return  x_ln2  # Implementation for the transformer block
+    
+class TransformerLM(nn.Module):
+    def __init__(self, vocab_size: int, context_length: int, d_model: int, num_layers: int, num_heads: int, d_ff: int, theta: float, eps: float = 1e-5, device: torch.device | None = None, dtype: torch.dtype | None = None):
+        super().__init__()
+        self.embedding = Embedding(vocab_size, d_model, device=device, dtype=dtype)
+        self.layers = nn.ModuleList([
+            TransformerBlock(d_model, num_heads, d_ff, theta, context_length, eps=eps, device=device, dtype=dtype)
+            for _ in range(num_layers)
+        ])
+        self.ln_final = RMSNorm(d_model, eps=eps, device=device, dtype=dtype)
+        self.output_proj = Linear(d_model, vocab_size, device=device, dtype=dtype)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x_embedded = self.embedding(x)
+        for layer in self.layers:
+            x_embedded = layer(x_embedded)
+        x_ln_final = self.ln_final(x_embedded)
+        logits = self.output_proj(x_ln_final)
+        return logits
+    
+def transformer_accounting(
+    vocab_size: int,
+    context_length: int,
+    d_model: int,
+    num_layers: int,
+    num_heads: int,
+    d_ff: int,
+) -> tuple[int, int]:
+    """
+    Computes the total number of parameters and FLOPs for a TransformerLM model.
+
+    Args:
+        vocab_size: Size of the vocabulary.
+        context_length: Maximum sequence length.
+        d_model: Dimensionality of the model.
+        num_layers: Number of Transformer blocks.
+        num_heads: Number of attention heads.
+        d_ff: Hidden dimension size of the feed-forward network.
+    """
+    # 1. Embedding layer parameters: vocab_size * d_model
+    embedding_params = vocab_size * d_model
+
+    # 2. Transformer block parameters
+    # Each block has:
+    # - Attention: 4 linear layers (Q, K, V, output) each with d_model * d_model weights
+    # - Feed-forward: SwiGLU has 3 linear layers: d_model * d_ff + d_ff * d_model + d_ff * d_model
+    # - RMSNorm layers: 2 layers each with d_model parameters
+    attention_params = 4 * (d_model * d_model)
+    feedforward_params = (d_model * d_ff) + (d_ff * d_model) + (d_ff * d_model)
+    rmsnorm_params = 2 * d_model
+    transformer_block_params = attention_params + feedforward_params + rmsnorm_params
+
+    total_transformer_params = num_layers * transformer_block_params
+
+    # 3. Final layer normalization and output projection
+    final_ln_params = d_model
+    output_proj_params = d_model * vocab_size
+
+    total_params = embedding_params + total_transformer_params + final_ln_params + output_proj_params
+
+    # FLOPs calculation (approximate):
+    # For each token in the sequence:
+    # - Embedding lookup: negligible FLOPs
+    # - Each Transformer block:
+    #   - Attention: Q*K^T (seq_len^2*d_k), softmax (seq_len^2), V*attn_weights (seq_len^2*d_v)
+    #   - Feed-forward: 2 matrix multiplications (seq_len*d_model*d_ff + seq_len*d_ff*d_model)
+    # Total FLOPs per block per token: O(seq_len^2*d_k + seq_len*d_model*d_ff)
+    
+    flops_per_block_per_sequence = (
+        3 * context_length * 2 * d_model ** 2 +  # QKV projections
+        2 * context_length ** 2 * (d_model) +  # Q*K^T
+        2 * context_length ** 2 * (d_model) +  # V*attn_weights
+        3 * 2 * context_length * d_model * d_ff +       # SwiGLU matmul
+        2 * context_length * d_model ** 2 # Output projection
+    )
+    lm_head_flops = 2 * context_length * d_model * vocab_size
+    print(f"Transformer FLOPs per sequence: {flops_per_block_per_sequence}")
+    total_flops_per_token = num_layers * flops_per_block_per_sequence + lm_head_flops
+    return total_params, total_flops_per_token
+
+def cross_entropy(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+    """
+    Computes the cross-entropy loss between logits and target indices.
+
+    Args:
+        logits: Tensor of shape (..., vocab_size) containing unnormalized log probabilities.
+        targets: Tensor of shape (...) containing target class indices.
+    """
+    # 1. 
+    # Normalize logits to prevent numerical overflow using the max-subtraction trick
+    max_logits = torch.max(logits, dim=-1, keepdim=True).values
+    shifted_logits = logits - max_logits
+    
+    # 2. Cancel out log and exp:
+    # -log(softmax(inputs)[y])
+    # = -log( exp(o_y - max) / sum_a exp(o_a - max) )
+    # = -(o_y - max) + log( sum_a exp(o_a - max) )
+    # = -shifted_inputs[y] + log(sum_exp)
+    
+    log_sum_exp = torch.log(torch.sum(torch.exp(shifted_logits), dim=-1))
+    
+    # 3. Extract the logits corresponding to the target indices
+    target_shifted_logit = torch.gather(
+        shifted_logits, dim=-1, index=targets.unsqueeze(-1)
+    )
+    
+    # $ Compute per-element loss and return mean loss
+    loss = - target_shifted_logit.squeeze(-1) + log_sum_exp
+    loss = loss.mean()
+    
+    return loss      
+
+from collections.abc import Callable, Iterable
+from typing import Optional
+import torch
+import math
+class SGD(torch.optim.Optimizer):
+    def __init__(self, params, lr=1e-3):
+        if lr < 0:
+            raise ValueError(f"Invalid learning rate: {lr}")
+        defaults = {"lr": lr}
+        super().__init__(params, defaults)
+    def step(self, closure: Optional[Callable] = None):
+        loss = None if closure is None else closure()
+        for group in self.param_groups:
+            lr = group["lr"] # Get the learning rate.
+            for p in group["params"]:
+                if p.grad is None:
+                    continue
+            state = self.state[p] # Get state associated with p.
+            t = state.get("t", 0) # Get iteration number from the state, or 0.
+            grad = p.grad.data # Get the gradient of loss with respect to p.
+            p.data -= lr / math.sqrt(t + 1) * grad # Update weight tensor in-place.
+            state["t"] = t + 1 # Increment iteration number.
+        return loss
+    
+class AdamW(torch.optim.Optimizer):
+    def __init__(self, params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01):
+        if lr < 0.0:
+            raise ValueError(f"Invalid learning rate: {lr}")
+        if eps < 0.0:
+            raise ValueError(f"Invalid epsilon value: {eps}")
+        if not 0.0 <= betas[0] < 1.0:
+            raise ValueError(f"Invalid beta parameter at index 0: {betas[0]}")
+        if not 0.0 <= betas[1] < 1.0:
+            raise ValueError(f"Invalid beta parameter at index 1: {betas[1]}")
+        defaults = dict(lr=lr, betas=betas, eps=eps, weight_decay=weight_decay)
+        super().__init__(params, defaults)
+    def step(self, closure: Optional[Callable] = None):
+        loss = None if closure is None else closure()
+        for group in self.param_groups:
+            lr = group["lr"]
+            betas = group["betas"]
+            eps = group["eps"]
+            weight_decay = group["weight_decay"]
+            for p in group["params"]:
+                state = self.state[p]
+                if len(state) == 0:
+                    state["m"] = torch.zeros_like(p.data)
+                    state["v"] = torch.zeros_like(p.data)
+                if p.grad is None:
+                    continue
+                t = state.get("t", 0)
+                grad = p.grad.data
+                m, v = state["m"], state["v"]
+                m = betas[0] * m + (1 - betas[0]) * grad
+                v = betas[1] * v + (1 - betas[1]) * grad * grad
+                lr_t = lr * math.sqrt(1 - betas[1] ** (t + 1)) / (1 - betas[0] ** (t + 1))
+                p.data = p.data - lr_t * (m / (torch.sqrt(v) + eps)) - lr * weight_decay * p.data
+                state["m"], state["v"] = m, v
+                state["t"] = t + 1
+            return loss
+                

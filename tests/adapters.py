@@ -10,7 +10,8 @@ from jaxtyping import Bool, Float, Int
 from torch import Tensor
 
 from cs336_basics.model_utils import Linear, Embedding, RMSNorm, SwiGLU, RotaryPositionalEmbedding,\
-    CausalMultiHeadSelfAttention, silu, softmax, scaled_dot_product_attention
+    CausalMultiHeadSelfAttention, TransformerBlock, TransformerLM, silu, softmax, \
+    scaled_dot_product_attention, transformer_accounting, cross_entropy, AdamW
 
 
 def run_linear(
@@ -290,7 +291,17 @@ def run_transformer_block(
         Float[Tensor, "batch sequence_length d_model"] Tensor with the output of
         running the Transformer block on the input features while using RoPE.
     """
-    raise NotImplementedError
+    tf_block = TransformerBlock(d_model, num_heads, d_ff, theta, max_seq_len)
+    tf_block.attn.q_proj.weight.data = weights["attn.q_proj.weight"]
+    tf_block.attn.k_proj.weight.data = weights["attn.k_proj.weight"]
+    tf_block.attn.v_proj.weight.data = weights["attn.v_proj.weight"]
+    tf_block.attn.out_proj.weight.data = weights["attn.output_proj.weight"]
+    tf_block.ln1.weight.data = weights["ln1.weight"]
+    tf_block.ffn.w1.weight.data = weights["ffn.w1.weight"]
+    tf_block.ffn.w2.weight.data = weights["ffn.w2.weight"]
+    tf_block.ffn.w3.weight.data = weights["ffn.w3.weight"]
+    tf_block.ln2.weight.data = weights["ln2.weight"]
+    return tf_block(in_features)
 
 
 def run_transformer_lm(
@@ -372,7 +383,32 @@ def run_transformer_lm(
         Float[Tensor, "batch_size sequence_length vocab_size"]: Tensor with the predicted unnormalized
         next-word distribution for each token.
     """
-    raise NotImplementedError
+    lm = TransformerLM(
+        vocab_size=vocab_size,
+        context_length=context_length,
+        d_model=d_model,
+        num_layers=num_layers,
+        num_heads=num_heads,
+        d_ff=d_ff,
+        theta=rope_theta,
+    )
+    lm.embedding.weight.data = weights["token_embeddings.weight"]
+    for layer_idx in range(num_layers):
+        layer = lm.layers[layer_idx]
+        layer_weights = {k.split(f"layers.{layer_idx}.")[-1]: v for k, v in weights.items() if k.startswith(f"layers.{layer_idx}.")}
+        layer.attn.q_proj.weight.data = layer_weights["attn.q_proj.weight"]
+        layer.attn.k_proj.weight.data = layer_weights["attn.k_proj.weight"]
+        layer.attn.v_proj.weight.data = layer_weights["attn.v_proj.weight"]
+        layer.attn.out_proj.weight.data = layer_weights["attn.output_proj.weight"]
+        layer.ln1.weight.data = layer_weights["ln1.weight"]
+        layer.ffn.w1.weight.data = layer_weights["ffn.w1.weight"]
+        layer.ffn.w2.weight.data = layer_weights["ffn.w2.weight"]
+        layer.ffn.w3.weight.data = layer_weights["ffn.w3.weight"]
+        layer.ln2.weight.data = layer_weights["ln2.weight"]
+    lm.ln_final.weight.data = weights["ln_final.weight"]
+    lm.output_proj.weight.data = weights["lm_head.weight"]
+    return lm(in_indices)
+    
 
 
 def run_rmsnorm(
@@ -468,7 +504,8 @@ def run_cross_entropy(
     Returns:
         Float[Tensor, ""]: The average cross-entropy loss across examples.
     """
-    raise NotImplementedError
+    cross_entropy_loss = cross_entropy(inputs, targets)
+    return cross_entropy_loss
 
 
 def run_gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm: float) -> None:
@@ -487,7 +524,7 @@ def get_adamw_cls() -> Any:
     """
     Returns a torch.optim.Optimizer that implements AdamW.
     """
-    raise NotImplementedError
+    return AdamW
 
 
 def run_get_lr_cosine_schedule(
@@ -609,3 +646,36 @@ def run_train_bpe(
                 Merges are ordered by order of creation.
     """
     raise NotImplementedError
+
+def run_transformer_accounting(
+    vocab_size: int,
+    context_length: int,
+    d_model: int,
+    num_layers: int,
+    num_heads: int,
+    d_ff: int,
+) -> int:
+    """
+    Given the parameters of a Transformer language model, return the total number of
+    trainable parameters in the model.
+
+    Args:
+        vocab_size (int): The number of unique items in the output vocabulary to be predicted.
+        context_length (int): The maximum number of tokens to process at once.
+        d_model (int): The dimensionality of the model embeddings and sublayer outputs.
+        num_layers (int): The number of Transformer layers to use.
+        num_heads (int): Number of heads to use in multi-headed attention. `d_model` must be
+            evenly divisible by `num_heads`.
+        d_ff (int): Dimensionality of the feed-forward inner layer (section 3.3).
+
+    Returns:
+        int: Total number of trainable parameters in the Transformer language model.
+    """
+    return transformer_accounting(
+        vocab_size=vocab_size,
+        context_length=context_length,
+        d_model=d_model,
+        num_layers=num_layers,
+        num_heads=num_heads,
+        d_ff=d_ff
+    )

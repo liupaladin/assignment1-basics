@@ -2,7 +2,7 @@ import numpy
 import torch
 
 from .adapters import get_adamw_cls, run_get_lr_cosine_schedule
-
+from cs336_basics.model_utils import SGD
 
 def _optimize(opt_class) -> torch.Tensor:
     torch.manual_seed(42)
@@ -24,6 +24,18 @@ def _optimize(opt_class) -> torch.Tensor:
         loss.backward()
         opt.step()
     return model.weight.detach()
+
+
+def test_SGD():
+    weights = torch.nn.Parameter(5 * torch.randn((10, 10)))
+    opt = SGD([weights], lr=20)
+    for t in range(10):
+        opt.zero_grad() # Reset the gradients for all learnable parameters.
+        loss = ((weights - 10) ** 2).mean() # Compute a scalar loss value.
+        print(loss.cpu().item())
+        loss.backward() # Compute the gradients of the loss w.r.t. the learnable parameters.
+        opt.step() # Update the learnable parameters using the computed gradients.
+        print(weights.data)
 
 
 def test_adamw(numpy_snapshot):
