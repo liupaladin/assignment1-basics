@@ -448,4 +448,59 @@ class AdamW(torch.optim.Optimizer):
                 state["m"], state["v"] = m, v
                 state["t"] = t + 1
             return loss
-                
+
+def learning_rate_schedule(
+    t: int,
+    max_learning_rate: float,
+    min_learning_rate: float,
+    warmup_iters: int,
+    cosine_cycle_iters: int,
+) -> float:
+    """
+    Returns the learning rate at a given iteration
+    based on a cosine schedule with linear warmup.
+
+    Args:
+        t: The current iteration.
+        max_learning_rate: The maximum learning rate after warmup.
+        min_learning_rate: The minimum learning rate at the end of the cosine cycle.
+        warmup_iters: Number of iterations to linearly increase the learning rate.
+        cosine_cycle_iters: Total number of iterations for one cosine cycle.
+    """
+    if t < warmup_iters:
+        # Linear warmup
+        return max_learning_rate * (t / warmup_iters)
+    elif t <= cosine_cycle_iters:
+        # Cosine decay
+        progress = (t - warmup_iters) / (cosine_cycle_iters - warmup_iters)
+        cosine_decay = 0.5 * (1 + math.cos(math.pi * progress))
+        return min_learning_rate + (max_learning_rate - min_learning_rate) * cosine_decay
+    else:
+        # Post annealing phase: return the minimum learning rate
+        # t > cosine_cycle_iters
+        return min_learning_rate
+    
+def gradient_clipping(parameters: Iterable[torch.nn.Parameter], M: float) -> None:
+    """
+    Clips the gradients of the given parameters to have a maximum L2 norm of `M`.
+    This is done in-place, modifying the gradients of the parameters directly.
+
+    Args:
+        parameters: An iterable of torch.nn.Parameter objects whose gradients will be clipped.
+        M: The maximum allowed L2 norm for the gradients.
+    """
+    # Compute the total norm of all gradients
+    total_norm = 0.0
+    for p in parameters:
+        if p.grad is not None:
+            param_norm = p.grad.data.norm(2)
+            total_norm += param_norm.item() ** 2
+    total_norm = total_norm ** 0.5
+
+    # If the total norm exceeds M, scale down all gradients
+    eps = 1e-6  # Small epsilon to avoid division by zero
+    if total_norm >= M:
+        clip_coef = M / (total_norm + eps)  # Add epsilon to avoid division by zero
+        for p in parameters:
+            if p.grad is not None:
+                p.grad.data.mul_(clip_coef)
