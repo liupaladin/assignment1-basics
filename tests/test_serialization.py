@@ -81,6 +81,7 @@ def test_checkpointing(tmp_path):
         it += 1
 
     serialization_path = tmp_path / "checkpoint.pt"
+    print(f"Saving checkpoint to {serialization_path}")
     # Save the model
     run_save_checkpoint(
         model,

@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 from einops import einsum, rearrange
+import numpy as np
 
 class Linear(nn.Module):
     def __init__(
@@ -504,3 +505,50 @@ def gradient_clipping(parameters: Iterable[torch.nn.Parameter], M: float) -> Non
         for p in parameters:
             if p.grad is not None:
                 p.grad.data.mul_(clip_coef)
+def data_loading(x: np.ndarray, batch_size: int, context_length: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    Generates random input and target tensors for testing.
+
+    Args:
+        x: The input data as a numpy array.
+        batch_size: Number of sequences in a batch.
+        context_length: Length of each sequence.
+        device: The device on which to create the tensors.
+    Returns:
+        A tuple containing:
+        - inputs: A tensor of shape (batch_size, context_length, vocab_size) representing random logits.
+        - targets: A tensor of shape (batch_size, context_length) representing random target indices.
+    """
+    max_start_index = len(x) - context_length
+    start_index = np.random.randint(0, max_start_index, size=batch_size)
+    inputs = np.stack([x[i:i + context_length] for i in start_index])
+    targets = np.stack([x[i + 1 :i + context_length + 1] for i in start_index])
+    # Convert to PyTorch tensors (int64 / long for token IDs) and move to device
+    inputs_tensor = torch.tensor(inputs, dtype=torch.long, device=device)
+    targets_tensor = torch.tensor(targets, dtype=torch.long, device=device)
+    return inputs_tensor, targets_tensor
+
+def save_checkpoint(model: nn.Module, optimizer: torch.optim.Optimizer, iteration: int, out: str) -> None:
+    """
+    Saves the model and optimizer state dictionaries along with the current epoch to a checkpoint file.
+
+    Args:
+        model: The PyTorch model to save.
+        optimizer: The optimizer whose state will be saved.
+        iteration: The current iteration number.
+        out: The file path where the checkpoint will be saved.
+    """
+    checkpoint = {
+        "model_state_dict": model.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "iteration": iteration,
+    }
+    torch.save(checkpoint, out)
+    return out
+
+
+def load_checkpoint(src: str, model: nn.Module, optimizer: torch.optim.Optimizer) -> int:
+    checkpoint = torch.load(src, map_location=torch.device("cpu"))
+    model.load_state_dict(checkpoint["model_state_dict"])
+    optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+    return checkpoint["iteration"]
