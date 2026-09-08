@@ -93,38 +93,70 @@ def main():
     # if you use it anywhere).
 
     # TODO: load train_data and val_data via load_dataset(...).
-
+    x = load_dataset(args.train_data_path)
     # TODO: construct your TransformerLM with the parsed model hyperparameters,
     # placed on the correct device.
+    model = TransformerLM(
+        vocab_size=args.vocab_size,
+        context_length=args.context_length,
+        d_model=args.d_model,
+        num_layers=args.num_layers,
+        num_heads=args.num_heads,
+        d_ff=args.d_ff,
+        rope_theta=args.rope_theta,
+    ).to(args.device)
 
     # TODO: construct your AdamW optimizer over model.parameters() with the
     # parsed optimizer hyperparameters.
+    AdamW_optimizer = AdamW(
+        model.parameters(),
+        lr=args.lr,
+        betas=(args.beta1, args.beta2),
+        eps=args.eps,
+        weight_decay=args.weight_decay,
+    )
 
     # TODO: decide the starting iteration. If args.resume_from is set, call
     # load_checkpoint(...) to restore model + optimizer state and get back
     # the iteration to resume from; otherwise start at iteration 0.
+    if args.resume_from:
+        start_iteration = load_checkpoint(args.resume_from, model, AdamW_optimizer)
+    else:
+        start_iteration = 0
 
     # --- Main training loop ---
     # TODO: for each iteration from start_iteration to the total number of
-    # iterations:
-    #   1. sample a batch via data_loading(...)
-    #   2. compute the learning rate for this iteration via
-    #      learning_rate_schedule(...), and set it on the optimizer's
-    #      param_groups (how do you update an already-constructed optimizer's
-    #      learning rate for the next step?)
-    #   3. zero gradients
-    #   4. forward pass through the model, compute loss via cross_entropy(...)
-    #   5. backward pass
-    #   6. clip gradients via gradient_clipping(...)
-    #   7. optimizer.step()
-    #   8. periodically (per your logging_interval arg): evaluate on val_data
-    #      and log train/val loss (console print, and/or wandb if you want
-    #      the optional logging integration)
-    #   9. periodically (per your checkpoint_interval arg): save_checkpoint(...)
-
+    for iteration in range(start_iteration, args.total_iterations):
+        # iterations:
+        #   1. sample a batch via data_loading(...)
+        inputs, targets = data_loading(x, args.batch_size, args.context_length, args.device)    
+        #   2. compute the learning rate for this iteration via
+        #      learning_rate_schedule(...), and set it on the optimizer's
+        #      param_groups (how do you update an already-constructed optimizer's
+        #      learning rate for the next step?)
+        lr_scheduled = learning_rate_schedule(iteration, args.max_lr, args.min_lr, args.warmup_iters, args.cosine_cycle_iters)
+        for param_group in AdamW_optimizer.param_groups:
+            param_group['lr'] = lr_scheduled
+        #   3. zero gradients
+        AdamW_optimizer.zero_grad()
+        #   4. forward pass through the model, compute loss via cross_entropy(...)
+        logits = model(inputs)
+        loss = cross_entropy(logits, targets)
+        #   5. backward pass
+        loss.backward()
+        #   6. clip gradients via gradient_clipping(...)
+        gradient_clipping(model.parameters(), args.max_l2_norm)
+        #   7. optimizer.step()
+        AdamW_optimizer.step()
+        #   8. periodically (per your logging_interval arg): evaluate on val_data
+        #      and log train/val loss (console print, and/or wandb if you want
+        #      the optional logging integration)
+        eval_loss = evaluate(model, val_data, args)
+        #   9. periodically (per your checkpoint_interval arg): save_checkpoint(...)
+        if iteration % args.checkpoint_interval == 0:
+            save_checkpoint(model, AdamW_optimizer, iteration, args.checkpoint_path)
     # TODO: after the loop, consider saving a final checkpoint.
-
-    raise NotImplementedError
+    save_checkpoint(model, AdamW_optimizer, iteration, args.checkpoint_path)
 
 
 if __name__ == "__main__":

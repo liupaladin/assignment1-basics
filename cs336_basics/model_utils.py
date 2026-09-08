@@ -505,6 +505,7 @@ def gradient_clipping(parameters: Iterable[torch.nn.Parameter], M: float) -> Non
         for p in parameters:
             if p.grad is not None:
                 p.grad.data.mul_(clip_coef)
+
 def data_loading(x: np.ndarray, batch_size: int, context_length: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     """
     Generates random input and target tensors for testing.
